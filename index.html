@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手のジェスチャ認識をつくろう v2｜第11回</title>
+<link rel="stylesheet" href="css/style.css">
+<style>
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 20px 48px; }
+  .hero h1 { font-size: 26px; margin: 4px 0 6px; }
+  .hero p { margin: 0; color: var(--muted); }
+  .steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 22px 0; }
+  @media (max-width: 720px) { .steps { grid-template-columns: minmax(0, 1fr); } }
+  .stepcard { display: flex; flex-direction: column; gap: 8px; text-decoration: none; color: inherit; }
+  .stepcard:hover { border-color: var(--primary); }
+  .stepcard h2 { display: flex; align-items: center; gap: 10px; font-size: 18px; color: var(--ink); margin: 0; }
+  .stepcard p { margin: 0; font-size: 14px; color: var(--muted); }
+  .stepcard .go { margin-top: auto; font-weight: 700; color: var(--primary); font-size: 14px; }
+  .flow { font-size: 13px; color: var(--muted); text-align: center; margin-top: -4px; }
+  table.keys { border-collapse: collapse; font-size: 14px; margin: 6px 0; }
+  table.keys td, table.keys th { border-bottom: 1px solid var(--line); padding: 5px 12px 5px 0; text-align: left; }
+  table.keys th { white-space: nowrap; }
+  table.keys tr.v2 td { background: #fff8e6; }
+  .badge { display: inline-block; font-size: 12px; font-weight: 700; color: #8a5a00; background: #fff1cc; border-radius: 999px; padding: 1px 9px; margin-left: 6px; vertical-align: middle; }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 720px) { .two { grid-template-columns: minmax(0, 1fr); } }
+  ul { padding-left: 1.2em; margin: 6px 0; }
+  li { margin: 3px 0; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <p>文化情報デザイン演習 第11回</p>
+    <h1>手のジェスチャ認識をつくろう<span class="badge">バージョン2：8種類</span></h1>
+    <p>パソコンのカメラで手の動きを集めて、ラベルを付け、前処理・特徴量・機械学習でモデルをつくり、リアルタイムに認識します。</p>
+  </div>
+
+  <div class="steps">
+    <a class="card stepcard" href="collect.html">
+      <h2><span class="step">1</span>データ収集</h2>
+      <p>カメラに片手を写し、もう片方の手で <kbd>A</kbd>〜<kbd>H</kbd> キーを押している間、そのラベルが付きます。CSV（と確認用の動画）を保存します。</p>
+      <span class="go">collect.html を開く →</span>
+    </a>
+    <a class="card stepcard" href="annotate.html">
+      <h2><span class="step">2</span>ラベルの確認・修正</h2>
+      <p>保存した CSV（と動画）を開き、ラベルが動作と合っているかを確認して、押し間違いや押し忘れを直します。</p>
+      <span class="go">annotate.html を開く →</span>
+    </a>
+    <a class="card stepcard" href="hand_gesture_training.ipynb" download>
+      <h2><span class="step">3</span>前処理・学習・評価</h2>
+      <p>ノートブックを Google Colab で開き、CSV をアップロードして上から実行します。最後に <code>model.json</code> を書き出します。</p>
+      <span class="go">hand_gesture_training.ipynb をダウンロード →</span>
+    </a>
+    <a class="card stepcard" href="recognize.html">
+      <h2><span class="step">4</span>リアルタイム認識</h2>
+      <p><code>model.json</code> を読み込み、カメラの映像から、いまの動作をリアルタイムに認識します。</p>
+      <span class="go">recognize.html を開く →</span>
+    </a>
+  </div>
+
+  <div class="two">
+    <section class="card">
+      <h2>認識する動作（初期設定）</h2>
+      <table class="keys">
+        <tr><th>キー</th><th>動作</th><th>ラベル名</th></tr>
+        <tr><td><kbd>A</kbd></td><td>手を振る</td><td><code>wave</code></td></tr>
+        <tr><td><kbd>B</kbd></td><td>手招き（上から：手のひらがカメラ向き）</td><td><code>beckon_above</code></td></tr>
+        <tr><td><kbd>C</kbd></td><td>手招き（下から：手の甲がカメラ向き）</td><td><code>beckon_below</code></td></tr>
+        <tr><td><kbd>D</kbd></td><td>ガッツポーズ</td><td><code>guts_pose</code></td></tr>
+        <tr><td><kbd>E</kbd></td><td>手を静止</td><td><code>still</code></td></tr>
+        <tr class="v2"><td><kbd>F</kbd></td><td>いえいえ（手を横向きにして、左右に振る）</td><td><code>no_wave</code></td></tr>
+        <tr class="v2"><td><kbd>G</kbd></td><td>シッシッ（手の甲をカメラに向けて、指先で外へ払う）</td><td><code>shoo</code></td></tr>
+        <tr class="v2"><td><kbd>H</kbd></td><td>押す（手のひらをカメラに向けたまま、前後に動かす）</td><td><code>push</code></td></tr>
+        <tr><td>なし</td><td>キーを押していない時間</td><td><code>none</code></td></tr>
+      </table>
+      <p class="hint">色のついた F〜H はバージョン2で足した動作です。collect.html の「ラベルの設定を変える」で、キーと動作を増やしたり変えたりできます。</p>
+    </section>
+
+    <section class="card">
+      <h2>はじめに確認</h2>
+      <ul>
+        <li><b>ブラウザ</b>：Chrome か Edge がおすすめ（Safari・Firefox でも動きます）。</li>
+        <li><b>インターネット接続</b>：手の21点を推定する MediaPipe を読み込むのに使います。</li>
+        <li><b>カメラの許可</b>：最初に「カメラの使用を許可」してください。Mac は「システム設定 → プライバシーとセキュリティ → カメラ」でブラウザを許可します。</li>
+        <li><b>保存先</b>：CSV・動画・model.json は、ブラウザの<b>ダウンロード</b>フォルダに保存されます。</li>
+        <li><b>プライバシー</b>：CSV に入るのは手の21点の座標だけで、顔や映像は入りません。確認用の動画は自分のパソコンの中だけで使い、提出やアップロードは不要です。</li>
+      </ul>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top:14px">
+    <h2>バージョン2で足した3つ ― わざと取り違えやすくしています</h2>
+    <p class="hint" style="margin-top:0">5種類ではテストの正解率が100%近くになったので、よく似た動作を3つ足しました。どこで取り違えるかを、混同行列で確かめてみましょう。</p>
+    <table class="keys">
+      <tr><th>足した動作</th><th>似ている動作</th><th>取り違えやすそうな理由</th></tr>
+      <tr><td><kbd>F</kbd> いえいえ</td><td><kbd>A</kbd> 手を振る</td><td>どちらも手を左右に振る。違うのは手のひらの向き（カメラ向きか横向きか）だけ。2次元の座標から向きを知る手がかりは、手のひらの向き（palm_facing）や指の重なり方くらいしかない。</td></tr>
+      <tr><td><kbd>G</kbd> シッシッ</td><td><kbd>C</kbd> 手招き（下から）</td><td>どちらも手の甲が見え、指を曲げ伸ばしする。違いは主に「自分の側へ速く動かすか、外へ速く払うか」という順番で、窓の中の平均と標準偏差は順番を見ていない。</td></tr>
+      <tr><td><kbd>H</kbd> 押す</td><td><kbd>E</kbd> 静止</td><td>カメラに近づく・離れる動きは、手が大きく・小さく見えるだけ。ベクトルを長さ1にそろえると大きさの変化が消え、奥行き（z）も使っていない。</td></tr>
+    </table>
+  </section>
+
+  <section class="card" style="margin-top:14px">
+    <h2>うまくいかないとき</h2>
+    <ul>
+      <li><b>「カメラの使用が許可されていません」</b>：アドレスバーのカメラのアイコンから許可して、再読み込み。Zoom・Teams など、カメラを使っている他のアプリは閉じる。</li>
+      <li><b>「MediaPipe を読み込めませんでした」</b>：インターネット接続を確認して再読み込み。学内ネットワークで時間がかかることがあります。</li>
+      <li><b>動きがカクカクする（fps が低い）</b>：他のタブやアプリを閉じる。ノートパソコンは電源につなぐ。</li>
+      <li><b>ダウンロードがブロックされた</b>：「複数ファイルのダウンロード」を許可するか、記録の一覧のボタンから保存し直す。</li>
+      <li><b>ファイルをダブルクリックで開いてカメラが使えない</b>：Chrome で開くか、先生が案内する URL から開いてください。</li>
+    </ul>
+  </section>
+</div>
+</body>
+</html>

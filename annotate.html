@@ -1,0 +1,860 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>② ラベルの確認・修正｜手のジェスチャ認識 v2</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="home" href="index.html">← 手順の一覧</a>
+  <h1><span class="step">2</span>ラベルの確認・修正（アノテーション）</h1>
+  <div class="status" id="status">CSV を開いてください</div>
+</header>
+
+<main class="layout ann">
+  <section class="stage">
+    <div class="dropzone" id="drop">
+      <p style="margin:0 0 8px"><b>CSV（と動画）をここにドラッグ＆ドロップ</b></p>
+      <button class="primary" id="btnOpen">ファイルを選ぶ</button>
+      <input type="file" id="fileInput" accept=".csv,.webm,.mp4,.mov,video/*,text/csv" multiple hidden>
+      <p class="hint">collect.html で保存した CSV を開きます。同じ名前の動画（.webm / .mp4）も<b>一緒に選ぶ</b>と、映像と見比べられます（動画がなくても、手の骨格で確認できます）。<br>
+        キーを押さずに記録した CSV に、あとからラベルを付けることもできます。</p>
+    </div>
+
+    <div id="editor" hidden>
+      <div class="filebar">
+        <b id="fileName"></b><span class="meta" id="fileInfo"></span>
+        <button class="small" id="btnOpen2">別のファイルを開く</button>
+      </div>
+      <div class="video-wrap" id="wrap">
+        <video id="video" class="mirror" playsinline muted preload="auto"></video>
+        <canvas id="view" class="mirror"></canvas>
+        <div class="hud" id="hud"></div>
+        <div class="banner small" id="banner"></div>
+      </div>
+      <div class="controls row">
+        <button id="btnPlay">▶ 再生</button>
+        <select id="speed" title="再生の速さ">
+          <option value="0.25">0.25倍</option><option value="0.5">0.5倍</option>
+          <option value="1" selected>1倍</option><option value="1.5">1.5倍</option><option value="2">2倍</option>
+        </select>
+        <span class="mono" id="timeText">0:00.0 / 0:00.0</span>
+        <label><input type="checkbox" id="mirror" checked> 左右反転で表示</label>
+        <label id="offsetBox" hidden>動画のずれ <input type="number" id="offset" value="0" step="20" style="width:76px"> ms</label>
+      </div>
+      <div class="timeline-wrap">
+        <div class="row tl-tools">
+          <button class="small" id="zoomOut" title="縮小">－</button>
+          <button class="small" id="zoomIn" title="拡大">＋</button>
+          <button class="small" id="zoomAll">全体</button>
+          <button class="small" id="prevSeg" title="前の区間の始まりへ（[ キー）">◀ 区間</button>
+          <button class="small" id="nextSeg" title="次の区間の始まりへ（] キー）">区間 ▶</button>
+          <span class="hint" id="selInfo" style="margin:0 0 0 6px"></span>
+        </div>
+        <canvas id="timeline"></canvas>
+      </div>
+      <p class="hint">
+        <b>操作：</b>タイムラインを<b>ドラッグ</b>して範囲を選ぶ → ラベルのキー（<kbd>A</kbd>〜）を押すと、その範囲のラベルが変わります（<kbd>X</kbd> で「なし」）。
+        範囲を選ばずにキーを押すと、再生位置の区間まるごとが変わります。
+        クリックでその位置へ移動、ホイールで拡大・縮小、<kbd>Shift</kbd>＋ホイールで左右に移動。
+        <kbd>Space</kbd> 再生／停止、<kbd>←</kbd><kbd>→</kbd> 1フレーム（<kbd>Shift</kbd> で1秒）、
+        <kbd>Esc</kbd> 選択を解除、<kbd>Ctrl</kbd>/<kbd>⌘</kbd>＋<kbd>Z</kbd> 元に戻す。
+      </p>
+    </div>
+  </section>
+
+  <aside class="panel" id="side" hidden>
+    <section class="card">
+      <h2>再生位置</h2>
+      <div class="now-label" id="nowLabel">-</div>
+      <dl class="kv" style="margin-top:8px">
+        <dt>時刻</dt><dd class="mono" id="nowTime">-</dd>
+        <dt>キー入力</dt><dd id="nowKey">-</dd>
+        <dt>手</dt><dd id="nowHand">-</dd>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>ラベルを付ける</h2>
+      <div class="palette" id="palette"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="small" id="btnUndo">↶ 元に戻す</button>
+        <button class="small" id="btnRedo">↷ やり直す</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>まとめて整える（必要なときだけ）</h2>
+      <div class="tool-row">ラベルの切り替わりの前後 <input type="number" id="trimMs" value="200" min="0" step="50"> ms を
+        <button class="small" id="btnTrim">「なし」にする</button></div>
+      <div class="tool-row"><input type="number" id="shortMs" value="500" min="0" step="100"> ms より短い区間を
+        <button class="small" id="btnShort">「なし」にする</button></div>
+      <div class="tool-row"><button class="small" id="btnReset">キー入力のラベルに戻す</button></div>
+      <p class="hint">ノートブックでも、切り替わりの前後200msと短い区間は自動で除きます。ここでは<b>押し間違い・押し忘れを直す</b>ことを優先しましょう。</p>
+    </section>
+
+    <section class="card">
+      <h2>ラベルごとの時間（手が写っている時間）</h2>
+      <div id="stats"></div>
+    </section>
+
+    <section class="card">
+      <h2>区間の一覧 <label style="font-weight:400;font-size:12px;margin-left:6px"><input type="checkbox" id="showNone"> なしも表示</label></h2>
+      <div class="seglist" id="seglist"></div>
+    </section>
+
+    <section class="card">
+      <button class="primary big" id="btnSave">修正した CSV を保存</button>
+      <p class="hint" id="saveHint">「元の名前_annotated.csv」として保存されます。ノートブックには、こちらをアップロードしてください。</p>
+    </section>
+  </aside>
+</main>
+
+<script src="js/handlab-core.js"></script>
+<script src="js/handlab-ui.js"></script>
+<script>
+(() => {
+  "use strict";
+  const UI = window.HandLabUI;
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const NONE = UI.NONE_ID;
+  const video = $("video");
+  const view = $("view");
+  const vctx = view.getContext("2d");
+  const tl = $("timeline");
+  const tctx = tl.getContext("2d");
+
+  let D = null;            // 読み込んだデータ
+  const S = {              // 表示の状態
+    cur: 0, playing: false, speed: 1, lastWall: 0,
+    viewA: 0, viewB: 1, sel: null, drag: null,
+    undo: [], redo: [], dirty: false, hasVideo: false, videoURL: "",
+    palette: [],
+  };
+
+  function setStatus(text, kind) {
+    $("status").textContent = text;
+    $("status").className = "status" + (kind ? " " + kind : "");
+  }
+
+  // ======================= 読み込み =======================
+  function openPicker() { $("fileInput").value = ""; $("fileInput").click(); }
+  $("btnOpen").addEventListener("click", openPicker);
+  $("btnOpen2").addEventListener("click", () => {
+    if (S.dirty && !confirm("保存していない変更があります。別のファイルを開きますか？")) return;
+    openPicker();
+  });
+  $("fileInput").addEventListener("change", (e) => handleFiles(Array.from(e.target.files)));
+  for (const el of [document.body]) {
+    el.addEventListener("dragover", (e) => { e.preventDefault(); $("drop").classList.add("over"); });
+    el.addEventListener("dragleave", (e) => { if (e.target === document.body || e.target === $("drop")) $("drop").classList.remove("over"); });
+    el.addEventListener("drop", (e) => {
+      e.preventDefault();
+      $("drop").classList.remove("over");
+      handleFiles(Array.from(e.dataTransfer.files));
+    });
+  }
+
+  async function handleFiles(files) {
+    const csv = files.find((f) => /\.csv$/i.test(f.name));
+    const vid = files.find((f) => /\.(webm|mp4|mov|m4v)$/i.test(f.name) || (f.type || "").startsWith("video/"));
+    try {
+      if (csv) {
+        if (D && S.dirty && !confirm("保存していない変更があります。新しいファイルを開きますか？")) return;
+        loadCSV(csv.name, await csv.text());
+        clearVideo();
+      }
+      if (vid) {
+        if (!D) { setStatus("先に CSV を開いてください（動画は CSV と一緒に選びます）", "err"); return; }
+        await loadVideo(vid);
+      }
+      if (!csv && !vid) setStatus("CSV ファイル（.csv）を選んでください", "err");
+    } catch (e) {
+      console.error(e);
+      setStatus("読み込めませんでした：" + e.message, "err");
+    }
+  }
+
+  function loadCSV(name, text) {
+    const { header, rows } = HandLab.parseCSV(text);
+    const col = {};
+    header.forEach((h, i) => (col[h] = i));
+    const need = ["t_ms", "label", "detected"];
+    for (let i = 0; i < 21; i++) need.push(`x${i}`, `y${i}`);
+    const lack = need.filter((c) => !(c in col));
+    if (lack.length) throw new Error(`この CSV には必要な列がありません（${lack.slice(0, 4).join(", ")}…）`);
+    const n = rows.length;
+    if (n < 2) throw new Error("データの行がありません");
+    const first = rows[0];
+    const get = (r, c, dflt) => (c in col && r[col[c]] !== undefined && r[col[c]] !== "" ? r[col[c]] : dflt);
+    const W = Number(get(first, "width", 640)) || 640;
+    const H = Number(get(first, "height", 480)) || 480;
+    const hand = String(get(first, "hand", "right")).toLowerCase();
+    const t = new Float64Array(n), det = new Uint8Array(n);
+    const pts = new Array(n);
+    const labels = new Array(n), keyLabels = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const r = rows[i];
+      t[i] = parseFloat(r[col.t_ms]);
+      det[i] = r[col.detected] === "1" ? 1 : 0;
+      labels[i] = (r[col.label] || NONE).trim() || NONE;
+      keyLabels[i] = "label_key" in col ? ((r[col.label_key] || NONE).trim() || NONE) : labels[i];
+      if (det[i]) {
+        const p = new Float32Array(42);
+        for (let k = 0; k < 21; k++) { p[2 * k] = parseFloat(r[col["x" + k]]); p[2 * k + 1] = parseFloat(r[col["y" + k]]); }
+        pts[i] = p;
+      } else pts[i] = null;
+    }
+    // タイムライン用の信号：手のひらの中心の位置と、指の伸び具合
+    const aspect = W / H;
+    const px = new Float32Array(n), py = new Float32Array(n), ext = new Float32Array(n), facing = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      if (!p) { px[i] = py[i] = ext[i] = facing[i] = NaN; continue; }
+      px[i] = (p[0] + p[10] + p[18] + p[26] + p[34]) / 5;
+      py[i] = (p[1] + p[11] + p[19] + p[27] + p[35]) / 5;
+      const q = (k) => [p[2 * k] * aspect * (hand === "left" ? -1 : 1), p[2 * k + 1]];
+      const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+      const w0 = q(0), i5 = q(5), p17 = q(17);
+      const palm = Math.max((d(w0, i5) + d(w0, p17) + d(i5, p17)) / 3, 1e-9);
+      ext[i] = [4, 8, 12, 16, 20].reduce((s, k) => s + d(w0, q(k)), 0) / 5 / palm;
+      const ax = i5[0] - w0[0], ay = i5[1] - w0[1], bx = p17[0] - w0[0], by = p17[1] - w0[1];
+      facing[i] = (ax * by - ay * bx) / (Math.hypot(ax, ay) * Math.hypot(bx, by) || 1);
+    }
+    D = { name, header, rows, col, n, t, det, pts, labels, keyLabels, W, H, hand, px, py, ext, facing,
+          session: get(first, "session", name.replace(/\.csv$/i, "")), subject: get(first, "subject", "") };
+    S.undo = []; S.redo = []; S.sel = null; S.dirty = false; S.playing = false;
+    S.cur = t[0]; S.viewA = t[0]; S.viewB = t[n - 1];
+    buildPalette();
+    $("drop").hidden = true;
+    $("editor").hidden = false;
+    $("side").hidden = false;
+    $("fileName").textContent = name;
+    const dur = (t[n - 1] - t[0]) / 1000;
+    $("fileInfo").textContent = `${dur.toFixed(1)}秒 ・ ${n}フレーム ・ ${D.subject || "?"} ・ ${hand === "left" ? "左手" : "右手"} ・ 動画なし`;
+    view.width = W; view.height = H;
+    $("wrap").style.aspectRatio = `${W} / ${H}`;
+    resizeTimeline();
+    refreshAll();
+    setStatus(`読み込みました：${name}`, "ok");
+  }
+
+  function clearVideo() {
+    if (S.videoURL) URL.revokeObjectURL(S.videoURL);
+    S.videoURL = "";
+    S.hasVideo = false;
+    video.removeAttribute("src");
+    video.load();
+    video.hidden = true;
+    $("offsetBox").hidden = true;
+  }
+
+  async function loadVideo(file) {
+    clearVideo();
+    S.videoURL = URL.createObjectURL(file);
+    video.src = S.videoURL;
+    await new Promise((res, rej) => {
+      video.onloadedmetadata = () => res();
+      video.onerror = () => rej(new Error("この動画はこのブラウザでは再生できません"));
+    });
+    // ブラウザで記録した webm は長さの情報がないことがあるので、いったん最後まで読ませる
+    if (!Number.isFinite(video.duration)) {
+      await new Promise((res) => {
+        const done = () => { video.removeEventListener("timeupdate", done); res(); };
+        video.addEventListener("timeupdate", done);
+        video.currentTime = 1e101;
+        setTimeout(done, 3000);
+      });
+    }
+    S.hasVideo = true;
+    video.hidden = false;
+    video.pause();
+    video.playbackRate = S.speed;
+    $("offsetBox").hidden = false;
+    $("fileInfo").textContent = $("fileInfo").textContent.replace(/ ・ 動画.*$/, ` ・ 動画：${file.name}`);
+    seek(S.cur);
+    setStatus(`動画を読み込みました：${file.name}`, "ok");
+  }
+
+  // ======================= ラベル =======================
+  function buildPalette() {
+    const defs = UI.loadLabels();
+    const ids = new Set(defs.map((l) => l.id));
+    const extra = [];
+    for (const l of D.labels.concat(D.keyLabels)) if (l !== NONE && !ids.has(l)) { ids.add(l); extra.push({ key: "", id: l, name: l }); }
+    S.palette = defs.concat(extra);
+    const box = $("palette");
+    box.innerHTML = "";
+    for (const l of S.palette.concat([{ key: "x", id: NONE, name: "なし（使わない）" }])) {
+      const b = document.createElement("button");
+      const c = UI.labelColor(l.id);
+      b.innerHTML = `<span class="chip" style="background:${c}">${esc((l.key || "").toUpperCase())}</span><span>${esc(l.name)}</span>`;
+      b.title = l.id;
+      b.addEventListener("click", () => applyLabel(l.id));
+      box.appendChild(b);
+    }
+  }
+
+  function nameOf(id) {
+    if (id === NONE) return "なし";
+    const l = S.palette.find((x) => x.id === id);
+    return l ? l.name : id;
+  }
+
+  function indexAt(ms) {    // ms 以前で最後のフレームの番号
+    const t = D.t;
+    let lo = 0, hi = D.n - 1;
+    if (ms < t[0]) return 0;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (t[mid] <= ms) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  function runAt(i) {        // フレーム i を含む「同じラベルが続く区間」
+    const L = D.labels;
+    let a = i, b = i;
+    while (a > 0 && L[a - 1] === L[i]) a--;
+    while (b < D.n - 1 && L[b + 1] === L[i]) b++;
+    return [a, b];
+  }
+
+  function snapshot() {
+    S.undo.push(D.labels.slice());
+    if (S.undo.length > 60) S.undo.shift();
+    S.redo = [];
+  }
+
+  function changed(msg) {
+    S.dirty = true;
+    refreshAll();
+    if (msg) setStatus(msg, "");
+  }
+
+  function applyLabel(id) {
+    if (!D) return;
+    let a, b;
+    if (S.sel) {
+      a = indexAt(S.sel[0]);
+      if (D.t[a] < S.sel[0]) a++;
+      b = indexAt(S.sel[1]);
+    } else {
+      [a, b] = runAt(indexAt(S.cur));
+      if (D.labels[a] === NONE && id !== NONE) {
+        setStatus("「なし」の区間にラベルを付けるときは、先にタイムラインをドラッグして範囲を選んでください", "err");
+        return;
+      }
+    }
+    if (a > b) return;
+    snapshot();
+    for (let i = a; i <= b; i++) D.labels[i] = id;
+    changed(`${UI.fmtTime(D.t[a] - D.t[0])}〜${UI.fmtTime(D.t[b] - D.t[0])} を「${nameOf(id)}」にしました`);
+  }
+
+  function trimBoundaries(ms) {
+    const L = D.labels, t = D.t;
+    const out = L.slice();
+    for (let i = 1; i < D.n; i++) {
+      if (L[i] === L[i - 1]) continue;
+      const bnd = (t[i - 1] + t[i]) / 2;
+      for (let j = indexAt(bnd - ms); j < D.n && t[j] <= bnd + ms; j++) if (Math.abs(t[j] - bnd) <= ms) out[j] = NONE;
+    }
+    return out;
+  }
+
+  function removeShort(ms) {
+    const L = D.labels.slice();
+    let a = 0;
+    for (let i = 1; i <= D.n; i++) {
+      if (i === D.n || L[i] !== L[a]) {
+        if (L[a] !== NONE && D.t[i - 1] - D.t[a] < ms) for (let j = a; j < i; j++) L[j] = NONE;
+        a = i;
+      }
+    }
+    return L;
+  }
+
+  $("btnTrim").addEventListener("click", () => {
+    if (!D) return;
+    snapshot();
+    D.labels = trimBoundaries(Math.max(0, Number($("trimMs").value) || 0));
+    changed("切り替わりの前後を「なし」にしました");
+  });
+  $("btnShort").addEventListener("click", () => {
+    if (!D) return;
+    snapshot();
+    D.labels = removeShort(Math.max(0, Number($("shortMs").value) || 0));
+    changed("短い区間を「なし」にしました");
+  });
+  $("btnReset").addEventListener("click", () => {
+    if (!D) return;
+    snapshot();
+    D.labels = D.keyLabels.slice();
+    changed("キー入力のラベルに戻しました");
+  });
+  function undo() {
+    if (!D || !S.undo.length) return;
+    S.redo.push(D.labels);
+    D.labels = S.undo.pop();
+    changed("元に戻しました");
+  }
+  function redo() {
+    if (!D || !S.redo.length) return;
+    S.undo.push(D.labels);
+    D.labels = S.redo.pop();
+    changed("やり直しました");
+  }
+  $("btnUndo").addEventListener("click", undo);
+  $("btnRedo").addEventListener("click", redo);
+
+  // ======================= 保存 =======================
+  function save() {
+    if (!D) return;
+    const li = D.col.label;
+    const lines = [D.header.join(",")];
+    for (let i = 0; i < D.n; i++) {
+      const r = D.rows[i].slice();
+      r[li] = D.labels[i];
+      lines.push(r.join(","));
+    }
+    const base = D.name.replace(/\.csv$/i, "").replace(/\s*\(\d+\)$/, "").replace(/_annotated$/, "");
+    const name = `${base}_annotated.csv`;
+    UI.download(name, lines.join("\n") + "\n", "text/csv");
+    S.dirty = false;
+    setStatus(`保存しました：${name}（ダウンロードフォルダ）`, "ok");
+  }
+  $("btnSave").addEventListener("click", save);
+  window.addEventListener("beforeunload", (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
+
+  // ======================= 再生 =======================
+  function seek(ms) {
+    if (!D) return;
+    S.cur = Math.min(Math.max(ms, D.t[0]), D.t[D.n - 1]);
+    if (S.hasVideo) {
+      const off = Number($("offset").value) || 0;
+      const vt = Math.max(0, (S.cur - off) / 1000);
+      if (Math.abs(video.currentTime - vt) > 0.02) video.currentTime = vt;
+    }
+    keepInView();
+    drawAll();
+  }
+
+  function setPlaying(on) {
+    if (!D) return;
+    if (on && S.cur >= D.t[D.n - 1]) seek(D.t[0]);
+    S.playing = on;
+    S.lastWall = performance.now();
+    $("btnPlay").textContent = on ? "⏸ 停止" : "▶ 再生";
+    if (S.hasVideo) {
+      if (on) { video.playbackRate = S.speed; video.play().catch(() => {}); } else video.pause();
+    }
+  }
+  $("btnPlay").addEventListener("click", (e) => { e.currentTarget.blur(); setPlaying(!S.playing); });
+  $("speed").addEventListener("change", () => {
+    S.speed = Number($("speed").value);
+    video.playbackRate = S.speed;
+    $("speed").blur();
+  });
+  $("mirror").addEventListener("change", () => {
+    video.classList.toggle("mirror", $("mirror").checked);
+    view.classList.toggle("mirror", $("mirror").checked);
+    drawAll();
+  });
+  $("offset").addEventListener("change", () => seek(S.cur));
+
+  function tick() {
+    requestAnimationFrame(tick);
+    if (!D || !S.playing) return;
+    const now = performance.now();
+    if (S.hasVideo) {
+      const off = Number($("offset").value) || 0;
+      S.cur = video.currentTime * 1000 + off;
+      if (video.ended) setPlaying(false);
+    } else {
+      S.cur += (now - S.lastWall) * S.speed;
+    }
+    S.lastWall = now;
+    if (S.cur >= D.t[D.n - 1]) { S.cur = D.t[D.n - 1]; setPlaying(false); }
+    keepInView();
+    drawAll();
+  }
+
+  function keepInView() {
+    const span = S.viewB - S.viewA;
+    if (S.cur < S.viewA || S.cur > S.viewB) {
+      S.viewA = Math.max(D.t[0], S.cur - span * 0.1);
+      S.viewB = S.viewA + span;
+      clampView();
+    }
+  }
+
+  // ======================= 描画 =======================
+  function refreshAll() {
+    drawAll();
+    renderStats();
+    renderSegments();
+    $("btnUndo").disabled = !S.undo.length;
+    $("btnRedo").disabled = !S.redo.length;
+  }
+
+  function drawAll() {
+    if (!D) return;
+    drawView();
+    drawTimeline();
+    updateNow();
+  }
+
+  function drawView() {
+    const W = D.W, H = D.H;
+    vctx.clearRect(0, 0, W, H);
+    if (!S.hasVideo) {
+      vctx.fillStyle = "#1b1f27";
+      vctx.fillRect(0, 0, W, H);
+    }
+    const i = indexAt(S.cur);
+    const p = D.pts[i];
+    if (p) {
+      const pts = [];
+      for (let k = 0; k < 21; k++) pts.push([p[2 * k] * W, p[2 * k + 1] * H]);
+      const lab = D.labels[i];
+      UI.drawHand(vctx, pts, { color: lab === NONE ? "#00e0a0" : UI.labelColor(lab), size: Math.max(0.8, W / 640) });
+    }
+  }
+
+  function updateNow() {
+    const i = indexAt(S.cur);
+    const lab = D.labels[i];
+    const color = lab === NONE ? "#7d8590" : UI.labelColor(lab);
+    $("nowLabel").textContent = nameOf(lab);
+    $("nowLabel").style.background = color;
+    $("banner").textContent = nameOf(lab);
+    $("banner").style.backgroundColor = color;
+    $("nowTime").textContent = `${UI.fmtTime(S.cur - D.t[0])}（フレーム ${i}）`;
+    $("nowKey").textContent = nameOf(D.keyLabels[i]) + (D.keyLabels[i] !== lab ? "（修正あり）" : "");
+    const f = D.facing[i];
+    $("nowHand").textContent = !D.det[i] ? "見つからない" :
+      `検出 ・ ${f < -0.15 ? "手のひらがカメラ向き" : f > 0.15 ? "手の甲がカメラ向き" : "横向き"}`;
+    $("hud").textContent = D.det[i] ? "" : "このフレームは手が見つかっていません";
+    $("hud").hidden = !!D.det[i];
+    $("timeText").textContent = `${UI.fmtTime(S.cur - D.t[0])} / ${UI.fmtTime(D.t[D.n - 1] - D.t[0])}`;
+    if (S.sel) {
+      $("selInfo").textContent = `選択中：${UI.fmtTime(S.sel[0] - D.t[0])}〜${UI.fmtTime(S.sel[1] - D.t[0])}（${((S.sel[1] - S.sel[0]) / 1000).toFixed(2)}秒）→ キーでラベルを付ける`;
+    } else $("selInfo").textContent = "";
+    for (const el of $("seglist").children) el.classList.toggle("current", Number(el.dataset.a) <= i && i <= Number(el.dataset.b));
+  }
+
+  // --- タイムライン ---
+  const GUT = 64;                // 左の見出しの幅
+  const LANE = { axis: [0, 18], label: [22, 60], key: [64, 74], nohand: [78, 86], plot: [94, 224] };
+  let tlW = 800, tlH = 230, dpr = 1;
+
+  function resizeTimeline() {
+    dpr = window.devicePixelRatio || 1;
+    tlW = Math.max(300, tl.clientWidth);
+    tlH = 230;
+    tl.width = Math.round(tlW * dpr);
+    tl.height = Math.round(tlH * dpr);
+    drawTimeline();
+  }
+  window.addEventListener("resize", () => { if (D) resizeTimeline(); });
+
+  const xOf = (ms) => GUT + ((ms - S.viewA) / (S.viewB - S.viewA)) * (tlW - GUT - 6);
+  const msOf = (x) => S.viewA + ((x - GUT) / (tlW - GUT - 6)) * (S.viewB - S.viewA);
+
+  function clampView() {
+    const a = D.t[0], b = D.t[D.n - 1];
+    let span = Math.min(Math.max(S.viewB - S.viewA, 500), b - a || 1);
+    if (S.viewA < a) S.viewA = a;
+    if (S.viewA + span > b) S.viewA = b - span;
+    S.viewB = S.viewA + span;
+  }
+
+  function niceStep(span) {
+    const steps = [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 30000, 60000, 120000];
+    return steps.find((s) => span / s <= 10) || 300000;
+  }
+
+  function drawTimeline() {
+    if (!D) return;
+    const g = tctx;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, tlW, tlH);
+    g.font = "11px system-ui, sans-serif";
+    g.textBaseline = "middle";
+    const i0 = Math.max(0, indexAt(S.viewA) - 1), i1 = Math.min(D.n - 1, indexAt(S.viewB) + 1);
+
+    // 目盛り
+    const step = niceStep(S.viewB - S.viewA);
+    g.fillStyle = "#5d6878";
+    g.strokeStyle = "#eef0f3";
+    for (let m = Math.ceil((S.viewA - D.t[0]) / step) * step; m <= S.viewB - D.t[0]; m += step) {
+      const x = xOf(m + D.t[0]);
+      g.beginPath(); g.moveTo(x, LANE.axis[1]); g.lineTo(x, tlH); g.stroke();
+      g.fillText(UI.fmtTime(m).replace(/\.0$/, ""), x + 3, 9);
+    }
+    // 見出し
+    g.fillStyle = "#5d6878";
+    g.fillText("ラベル", 6, (LANE.label[0] + LANE.label[1]) / 2);
+    g.fillText("キー入力", 6, (LANE.key[0] + LANE.key[1]) / 2);
+    g.fillText("手なし", 6, (LANE.nohand[0] + LANE.nohand[1]) / 2);
+    g.fillText("動き", 6, LANE.plot[0] + 10);
+
+    // ラベルの帯
+    const band = (labels, lane, withText) => {
+      let a = i0;
+      for (let i = i0 + 1; i <= i1 + 1; i++) {
+        if (i > i1 || labels[i] !== labels[a]) {
+          const ta = D.t[a], tb = i <= D.n - 1 ? D.t[i] : D.t[D.n - 1];
+          const x0 = Math.max(GUT, xOf(ta)), x1 = Math.min(tlW - 6, xOf(tb));
+          if (x1 > x0) {
+            g.fillStyle = labels[a] === NONE ? "#e4e7ec" : UI.labelColor(labels[a]);
+            g.fillRect(x0, lane[0], x1 - x0, lane[1] - lane[0]);
+            if (withText && labels[a] !== NONE && x1 - x0 > 40) {
+              g.save();
+              g.beginPath(); g.rect(x0, lane[0], x1 - x0, lane[1] - lane[0]); g.clip();
+              g.fillStyle = "#fff";
+              g.font = "bold 12px system-ui, sans-serif";
+              g.fillText(nameOf(labels[a]), x0 + 5, (lane[0] + lane[1]) / 2);
+              g.restore();
+            }
+          }
+          a = i;
+        }
+      }
+    };
+    band(D.labels, LANE.label, true);
+    band(D.keyLabels, LANE.key, false);
+    // 手が見つからなかったフレーム
+    g.fillStyle = "#e0322b";
+    for (let i = i0; i <= i1; i++) {
+      if (D.det[i]) continue;
+      const x0 = xOf(D.t[i]), x1 = xOf(i < D.n - 1 ? D.t[i + 1] : D.t[i] + 33);
+      g.fillRect(Math.max(GUT, x0), LANE.nohand[0], Math.max(1, x1 - x0), LANE.nohand[1] - LANE.nohand[0]);
+    }
+    // 動きのグラフ（手のひらの中心の位置 x・y と、指の伸び具合）
+    const mir = $("mirror").checked;
+    const series = [
+      { v: (i) => (mir ? 1 - D.px[i] : D.px[i]), color: "#2453c7", name: "横の位置" },
+      { v: (i) => 1 - D.py[i], color: "#e07b00", name: "縦の位置" },
+      { v: (i) => D.ext[i] / 2.6, color: "#138a52", name: "指の伸び" },
+    ];
+    const [p0, p1] = LANE.plot;
+    g.strokeStyle = "#dde1e7";
+    g.strokeRect(GUT, p0, tlW - GUT - 6, p1 - p0);
+    g.save();
+    g.beginPath(); g.rect(GUT, p0, tlW - GUT - 6, p1 - p0); g.clip();
+    for (const s of series) {
+      g.strokeStyle = s.color;
+      g.lineWidth = 1.3;
+      g.beginPath();
+      let pen = false;
+      for (let i = i0; i <= i1; i++) {
+        const val = s.v(i);
+        if (!Number.isFinite(val)) { pen = false; continue; }
+        const x = xOf(D.t[i]);
+        const y = p1 - Math.min(1, Math.max(0, val)) * (p1 - p0);
+        if (pen) g.lineTo(x, y); else { g.moveTo(x, y); pen = true; }
+      }
+      g.stroke();
+    }
+    g.restore();
+    let lx = tlW - 6;
+    g.font = "11px system-ui, sans-serif";
+    for (const s of series.slice().reverse()) {
+      const w = g.measureText(s.name).width;
+      lx -= w + 4;
+      g.fillStyle = s.color;
+      g.fillText(s.name, lx, p0 + 9);
+      lx -= 14;
+      g.fillRect(lx, p0 + 8, 10, 2);
+      lx -= 8;
+    }
+    // 選択範囲
+    if (S.sel) {
+      const x0 = Math.max(GUT, xOf(S.sel[0])), x1 = Math.min(tlW - 6, xOf(S.sel[1]));
+      if (x1 > x0) {
+        g.fillStyle = "rgba(36, 83, 199, 0.16)";
+        g.fillRect(x0, LANE.label[0] - 2, x1 - x0, tlH - LANE.label[0] + 2);
+        g.strokeStyle = "rgba(36, 83, 199, 0.9)";
+        g.lineWidth = 1.5;
+        g.strokeRect(x0, LANE.label[0] - 2, x1 - x0, tlH - LANE.label[0] + 2);
+      }
+    }
+    // 再生位置
+    const xc = xOf(S.cur);
+    if (xc >= GUT && xc <= tlW) {
+      g.strokeStyle = "#e0322b";
+      g.lineWidth = 2;
+      g.beginPath(); g.moveTo(xc, 0); g.lineTo(xc, tlH); g.stroke();
+    }
+  }
+
+  // タイムラインの操作
+  tl.addEventListener("pointerdown", (e) => {
+    if (!D) return;
+    const r = tl.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    if (x < GUT) return;
+    try { tl.setPointerCapture(e.pointerId); } catch (err) { /* 無視 */ }
+    const ms = msOf(x);
+    S.drag = { x0: x, ms0: e.shiftKey && S.sel ? (Math.abs(ms - S.sel[0]) < Math.abs(ms - S.sel[1]) ? S.sel[1] : S.sel[0]) : ms, moved: e.shiftKey && !!S.sel };
+  });
+  tl.addEventListener("pointermove", (e) => {
+    if (!D || !S.drag) return;
+    const r = tl.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    if (Math.abs(x - S.drag.x0) > 3) S.drag.moved = true;
+    if (S.drag.moved) {
+      const ms = msOf(Math.min(Math.max(x, GUT), tlW - 6));
+      S.sel = [Math.min(S.drag.ms0, ms), Math.max(S.drag.ms0, ms)];
+      drawTimeline();
+      updateNow();
+    }
+  });
+  tl.addEventListener("pointerup", (e) => {
+    if (!D || !S.drag) return;
+    const r = tl.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    if (!S.drag.moved) {
+      S.sel = null;
+      seek(msOf(x));
+    } else if (S.sel) {
+      const a = indexAt(S.sel[0]);
+      seek(D.t[a] < S.sel[0] ? D.t[Math.min(D.n - 1, a + 1)] : D.t[a]);   // 選択範囲の最初のフレームへ
+    }
+    S.drag = null;
+  });
+  tl.addEventListener("wheel", (e) => {
+    if (!D) return;
+    e.preventDefault();
+    const r = tl.getBoundingClientRect();
+    const span = S.viewB - S.viewA;
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      const d = (e.shiftKey ? e.deltaY : e.deltaX) / (tlW - GUT) * span;
+      S.viewA += d; S.viewB += d;
+    } else {
+      const center = msOf(Math.max(GUT, e.clientX - r.left));
+      const k = Math.exp(e.deltaY * 0.0015);
+      S.viewA = center - (center - S.viewA) * k;
+      S.viewB = center + (S.viewB - center) * k;
+    }
+    clampView();
+    drawTimeline();
+  }, { passive: false });
+
+  function zoom(k) {
+    const c = S.cur, span = (S.viewB - S.viewA) * k;
+    S.viewA = c - span / 2; S.viewB = c + span / 2;
+    clampView();
+    drawTimeline();
+  }
+  $("zoomIn").addEventListener("click", () => zoom(0.5));
+  $("zoomOut").addEventListener("click", () => zoom(2));
+  $("zoomAll").addEventListener("click", () => { S.viewA = D.t[0]; S.viewB = D.t[D.n - 1]; drawTimeline(); });
+
+  function jumpSegment(dir) {
+    if (!D) return;
+    let i = indexAt(S.cur);
+    const L = D.labels;
+    if (dir > 0) {
+      while (i < D.n - 1 && L[i + 1] === L[i]) i++;
+      if (i < D.n - 1) i++;
+    } else {
+      while (i > 0 && L[i - 1] === L[i]) i--;
+      if (i > 0 && D.t[i] >= S.cur - 1) { i--; while (i > 0 && L[i - 1] === L[i]) i--; }
+    }
+    S.sel = null;
+    seek(D.t[i]);
+  }
+  $("prevSeg").addEventListener("click", () => jumpSegment(-1));
+  $("nextSeg").addEventListener("click", () => jumpSegment(1));
+
+  // ======================= 一覧・集計 =======================
+  function runs(L) {
+    const out = [];
+    let a = 0;
+    for (let i = 1; i <= D.n; i++) if (i === D.n || L[i] !== L[a]) { out.push([a, i - 1, L[a]]); a = i; }
+    return out;
+  }
+
+  function renderSegments() {
+    const box = $("seglist");
+    box.innerHTML = "";
+    const showNone = $("showNone").checked;
+    for (const [a, b, lab] of runs(D.labels)) {
+      if (lab === NONE && !showNone) continue;
+      const div = document.createElement("div");
+      div.className = "seg";
+      div.dataset.a = a;
+      div.dataset.b = b;
+      const dur = (D.t[b] - D.t[a]) / 1000;
+      div.innerHTML = `<span class="sw" style="background:${lab === NONE ? "#c9ced6" : UI.labelColor(lab)}"></span>` +
+        `<span>${esc(nameOf(lab))}</span><span class="when">${UI.fmtTime(D.t[a] - D.t[0])}（${dur.toFixed(1)}秒）</span>`;
+      div.addEventListener("click", () => {
+        S.sel = [D.t[a], D.t[b]];
+        const span = S.viewB - S.viewA;
+        if (D.t[b] - D.t[a] > span * 0.9 || D.t[a] < S.viewA || D.t[b] > S.viewB) {
+          const pad = Math.max(1000, (D.t[b] - D.t[a]) * 0.3);
+          S.viewA = D.t[a] - pad; S.viewB = D.t[b] + pad;
+          clampView();
+        }
+        seek(D.t[a]);
+      });
+      box.appendChild(div);
+    }
+    if (!box.children.length) box.innerHTML = '<span class="hint">ラベルの付いた区間がありません</span>';
+  }
+  $("showNone").addEventListener("change", () => { renderSegments(); updateNow(); });
+
+  function renderStats() {
+    const secs = {};
+    for (let i = 0; i < D.n; i++) {
+      if (!D.det[i]) continue;
+      const dt = i < D.n - 1 ? Math.min(200, D.t[i + 1] - D.t[i]) : 0;
+      secs[D.labels[i]] = (secs[D.labels[i]] || 0) + dt / 1000;
+    }
+    const ids = S.palette.map((l) => l.id).filter((id) => secs[id] > 0).concat(secs[NONE] ? [NONE] : []);
+    const max = Math.max(1, ...ids.map((id) => secs[id]));
+    $("stats").innerHTML = ids.map((id) =>
+      `<div class="stat-row"><span>${esc(nameOf(id))}</span><span class="mono">${secs[id].toFixed(1)} 秒</span>` +
+      `<div class="bar"><i style="width:${(100 * secs[id]) / max}%;background:${id === NONE ? "#c9ced6" : UI.labelColor(id)}"></i></div></div>`
+    ).join("") || '<span class="hint">-</span>';
+  }
+
+  // ======================= キー操作 =======================
+  document.addEventListener("keydown", (e) => {
+    if (!D || UI.isTyping(e.target)) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && UI.keyOf(e) === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+    if (mod && UI.keyOf(e) === "y") { e.preventDefault(); redo(); return; }
+    if (mod && UI.keyOf(e) === "s") { e.preventDefault(); save(); return; }
+    if (mod || e.altKey) return;
+    const step = e.shiftKey ? 1000 : null;
+    switch (e.code) {
+      case "Space": e.preventDefault(); setPlaying(!S.playing); return;
+      case "ArrowRight": e.preventDefault(); seek(step ? S.cur + step : D.t[Math.min(D.n - 1, indexAt(S.cur) + 1)]); return;
+      case "ArrowLeft": e.preventDefault(); seek(step ? S.cur - step : D.t[Math.max(0, indexAt(S.cur) - 1)]); return;
+      case "Home": e.preventDefault(); seek(D.t[0]); return;
+      case "End": e.preventDefault(); seek(D.t[D.n - 1]); return;
+      case "Escape": S.sel = null; drawAll(); return;
+      case "BracketLeft": jumpSegment(-1); return;
+      case "BracketRight": jumpSegment(1); return;
+      case "Delete": case "Backspace": e.preventDefault(); applyLabel(NONE); return;
+    }
+    const k = UI.keyOf(e);
+    if (k === "x") { applyLabel(NONE); return; }
+    const l = S.palette.find((x) => x.key && x.key === k);
+    if (l) { e.preventDefault(); applyLabel(l.id); }
+  });
+  document.addEventListener("keyup", (e) => { if (e.code === "Space" && !UI.isTyping(e.target)) e.preventDefault(); });
+
+  requestAnimationFrame(tick);
+  window.__annotate = { get D() { return D; }, S, loadCSV, handleFiles, applyLabel, save, seek };   // デバッグ用
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>④ リアルタイム認識｜手のジェスチャ認識 v2</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="home" href="index.html">← 手順の一覧</a>
+  <h1><span class="step">4</span>リアルタイム認識</h1>
+  <div class="status" id="status">準備中…</div>
+</header>
+
+<main class="layout">
+  <section class="stage">
+    <div class="video-wrap" id="wrap">
+      <video id="video" class="mirror" playsinline muted></video>
+      <canvas id="overlay" class="mirror"></canvas>
+      <div class="placeholder" id="placeholder">
+        <div>ノートブックで書き出した <b>model.json</b> を読み込んでから、カメラを開始します。</div>
+        <button class="primary" id="btnCam">カメラを開始</button>
+        <div class="err" id="camErr"></div>
+      </div>
+      <div class="hud" id="hud" hidden></div>
+      <div class="warn-msg" id="warnMsg" hidden></div>
+      <div class="banner" id="banner" hidden></div>
+    </div>
+    <p class="hint">映像は鏡のように左右反転して表示しています。直近 <b id="winText">1</b> 秒の手の動きから、その時点の動作を判定します（学習と同じ前処理・特徴量を、ブラウザの中で計算しています）。</p>
+  </section>
+
+  <aside class="panel">
+    <section class="card">
+      <h2>1. モデル（model.json）</h2>
+      <div class="dropzone" id="drop">
+        <div>model.json をここにドラッグ＆ドロップ</div>
+        <button class="small" id="btnModel" style="margin-top:8px">ファイルを選ぶ</button>
+        <input type="file" id="modelInput" accept=".json,application/json" hidden>
+      </div>
+      <div id="modelInfo" hidden>
+        <dl class="kv" id="modelKv" style="margin-top:10px"></dl>
+        <div class="check" id="checkNames"></div>
+        <div class="check" id="checkSelf"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>2. 設定</h2>
+      <label class="field"><span>使う手</span>
+        <select id="hand">
+          <option value="right">右手</option>
+          <option value="left">左手</option>
+          <option value="auto">自動（MediaPipe の判定）</option>
+        </select></label>
+      <label class="field"><span>カメラ</span><select id="camera"><option value="">（カメラを開始すると選べます）</option></select></label>
+      <div class="range-row"><span>平滑化</span><input type="range" id="smooth" min="1" max="30" value="8"><output id="smoothOut">8</output></div>
+      <div class="range-row"><span>しきい値</span><input type="range" id="thresh" min="0" max="0.95" step="0.05" value="0.5"><output id="threshOut">0.50</output></div>
+      <p class="hint"><b>平滑化</b>：直近いくつの予測を平均するか（大きいほど安定するが、反応は遅くなる）。<br>
+        <b>しきい値</b>：いちばん高い確率がこれより低いときは「？」と表示する。</p>
+    </section>
+
+    <section class="card">
+      <h2 id="probTitle">3. 各クラスの確率</h2>
+      <div class="probs" id="probs"><span class="hint">モデルを読み込むと表示されます</span></div>
+    </section>
+  </aside>
+</main>
+
+<script src="js/handlab-core.js"></script>
+<script src="js/handlab-ui.js"></script>
+<script>
+(() => {
+  "use strict";
+  const UI = window.HandLabUI;
+  const HL = window.HandLab;
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const video = $("video");
+  const canvas = $("overlay");
+  const ctx = canvas.getContext("2d");
+  const MODEL_KEY = "handlab.model.v2";   // バージョン1で読み込んだモデルとは別に保存する
+
+  const st = {
+    landmarker: null, delegate: "", stream: null, lastVideoTime: -1, detectErrors: 0,
+    runner: null, cfg: null, pre: null, labels: UI.loadLabels(),
+    history: [], frameTimes: [], inferMs: 0, lastResult: null,
+  };
+
+  function setStatus(text, kind) {
+    $("status").textContent = text;
+    $("status").className = "status" + (kind ? " " + kind : "");
+  }
+  const nameOf = (id) => (id === UI.NONE_ID ? "なし（その他）" : UI.labelName(id, st.labels));
+
+  // ======================= モデル =======================
+  function loadModelText(text, fromStorage) {
+    let json;
+    try { json = JSON.parse(text); } catch (e) { throw new Error("JSON として読めませんでした。ノートブックで書き出した model.json を選んでください。"); }
+    const runner = new HL.ModelRunner(json);
+    const names = runner.checkFeatureNames();
+    const self = runner.selfTest();
+    st.runner = runner;
+    st.cfg = runner.config;
+    st.pre = new HL.StreamPreprocessor(st.cfg);
+    st.history = [];
+    $("winText").textContent = String(st.cfg.win_sec);
+    // 情報の表示
+    const info = json.info || {};
+    const kv = [
+      ["モデル", info.model_name || runner.type],
+      ["クラス", runner.classes.map(nameOf).join("、")],
+      ["特徴量", `${runner.featureNames.length}個（${st.cfg.groups.join(", ")} × ${st.cfg.stats.join(", ")}）`],
+      ["前処理", `${st.cfg.fs}Hz・窓 ${st.cfg.win_sec}秒・移動平均 ${st.cfg.smooth}・補間 ${st.cfg.max_gap_ms}ms まで`],
+    ];
+    if (info.test_accuracy !== undefined) kv.push(["テストの成績", `正解率 ${(info.test_accuracy * 100).toFixed(1)}%・マクロF1 ${Number(info.test_macro_f1).toFixed(3)}`]);
+    if (info.n_windows) kv.push(["学習データ", `${info.n_windows} 窓（${info.trained_on || ""}）${info.subjects ? "・" + info.subjects.join(", ") : ""}`]);
+    if (json.created) kv.push(["作成", json.created.replace("T", " ")]);
+    $("modelKv").innerHTML = kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+    $("checkNames").textContent = (names.ok ? "✓ " : "✗ ") + names.message;
+    $("checkNames").className = "check " + (names.ok ? "ok" : "ng");
+    $("checkSelf").textContent = (self.ok ? "✓ " : "✗ ") + self.message;
+    $("checkSelf").className = "check " + (self.ok ? "ok" : "ng");
+    $("modelInfo").hidden = false;
+    $("drop").firstElementChild.textContent = fromStorage ? "前回のモデルを使っています（別の model.json をここにドロップ）" : "別の model.json をここにドラッグ＆ドロップ";
+    $("probTitle").textContent = runner.type === "svc" ? "3. 各クラスのスコア（SVM）" : "3. 各クラスの確率";
+    buildProbs();
+    if (!names.ok) {
+      st.runner = null;
+      setStatus("このモデルは使えません：特徴量が合いません（ノートブックで特徴量の計算を変えた場合は、js/handlab-core.js も同じように変える必要があります）", "err");
+      return;
+    }
+    if (!fromStorage) {
+      try { localStorage.setItem(MODEL_KEY, text); } catch (e) { /* 大きすぎて保存できないときは保存しない */ }
+    }
+    setStatus(`モデルを読み込みました：${info.model_name || runner.type}`, "ok");
+  }
+
+  async function loadModelFile(file) {
+    try { loadModelText(await file.text(), false); }
+    catch (e) { console.error(e); setStatus(e.message, "err"); }
+  }
+  $("btnModel").addEventListener("click", () => { $("modelInput").value = ""; $("modelInput").click(); });
+  $("modelInput").addEventListener("change", (e) => e.target.files[0] && loadModelFile(e.target.files[0]));
+  document.body.addEventListener("dragover", (e) => { e.preventDefault(); $("drop").classList.add("over"); });
+  document.body.addEventListener("dragleave", (e) => { if (e.target === document.body) $("drop").classList.remove("over"); });
+  document.body.addEventListener("drop", (e) => {
+    e.preventDefault();
+    $("drop").classList.remove("over");
+    const f = Array.from(e.dataTransfer.files).find((x) => /\.json$/i.test(x.name));
+    if (f) loadModelFile(f); else setStatus("model.json（.json のファイル）をドロップしてください", "err");
+  });
+
+  function buildProbs() {
+    const box = $("probs");
+    box.innerHTML = "";
+    st.runner.classes.forEach((c, k) => {
+      const color = c === UI.NONE_ID ? "#9AA0A6" : UI.labelColor(c);
+      const div = document.createElement("div");
+      div.className = "prob";
+      div.dataset.k = k;
+      div.innerHTML = `<span class="p-name" style="color:${color}">${esc(nameOf(c))}</span><span class="p-val">-</span>` +
+        `<div class="bar"><i style="background:${color}"></i></div>`;
+      box.appendChild(div);
+    });
+  }
+
+  // ======================= 設定 =======================
+  for (const id of ["smooth", "thresh"]) {
+    $(id).addEventListener("input", () => {
+      $(id + "Out").textContent = id === "thresh" ? Number($(id).value).toFixed(2) : $(id).value;
+      if (id === "smooth") st.history = st.history.slice(-Number($("smooth").value));
+    });
+  }
+  $("hand").addEventListener("change", () => {
+    try { localStorage.setItem("handlab.hand", $("hand").value); } catch (e) { /* 無視 */ }
+    if (st.pre) st.pre.reset();
+    st.history = [];
+  });
+
+  // ======================= カメラ・MediaPipe =======================
+  async function fillCameraList() {
+    const sel = $("camera");
+    const cams = await UI.listCameras();
+    const cur = st.stream && st.stream.getVideoTracks()[0] ? st.stream.getVideoTracks()[0].getSettings().deviceId : "";
+    sel.innerHTML = "";
+    cams.forEach((c, i) => {
+      const o = document.createElement("option");
+      o.value = c.deviceId;
+      o.textContent = c.label || `カメラ ${i + 1}`;
+      if (c.deviceId === cur) o.selected = true;
+      sel.appendChild(o);
+    });
+  }
+  async function startCamera(deviceId) {
+    $("camErr").textContent = "";
+    try {
+      UI.stopStream(st.stream);
+      st.stream = null;
+      st.stream = await UI.openCamera(video, deviceId);
+      $("placeholder").hidden = true;
+      $("banner").hidden = false;
+      $("hud").hidden = false;
+      if (st.pre) st.pre.reset();
+      await fillCameraList();
+    } catch (e) {
+      $("placeholder").hidden = false;
+      $("camErr").textContent = UI.cameraErrorMessage(e);
+    }
+  }
+  $("btnCam").addEventListener("click", () => startCamera(""));
+  $("camera").addEventListener("change", () => startCamera($("camera").value));
+
+  async function loadLandmarker(preferCPU) {
+    try {
+      const r = await UI.createHandLandmarker((m) => setStatus(m), preferCPU);
+      st.landmarker = r.landmarker;
+      st.delegate = r.delegate;
+      if (!st.runner) setStatus(`準備OK（MediaPipe ${UI.MP_VERSION} / ${r.delegate}）。model.json を読み込んでください`, "ok");
+      else setStatus(`準備OK（MediaPipe ${UI.MP_VERSION} / ${r.delegate}）`, "ok");
+    } catch (e) {
+      console.error(e);
+      setStatus("MediaPipe を読み込めませんでした。インターネット接続を確認して、ページを再読み込みしてください。", "err");
+    }
+  }
+  async function switchToCPU() {
+    if (st.delegate === "CPU") return;
+    const old = st.landmarker;
+    st.landmarker = null;
+    try { old && old.close(); } catch (e) { /* 無視 */ }
+    await loadLandmarker(true);
+  }
+
+  // ======================= 毎フレームの処理 =======================
+  function mirrorFor(pick) {
+    if (!st.cfg || !st.cfg.mirror_left) return false;
+    const h = $("hand").value;
+    if (h === "left") return true;
+    if (h === "auto") return pick.handedness === "Left";
+    return false;
+  }
+
+  function loop() {
+    requestAnimationFrame(loop);
+    if (!st.stream || video.readyState < 2 || video.currentTime === st.lastVideoTime) return;
+    st.lastVideoTime = video.currentTime;
+    const now = performance.now();
+    const W = video.videoWidth, H = video.videoHeight;
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width = W;
+      canvas.height = H;
+      $("wrap").style.aspectRatio = `${W} / ${H}`;
+    }
+    let result = null;
+    if (st.landmarker) {
+      try {
+        result = st.landmarker.detectForVideo(video, now);
+        st.detectErrors = 0;
+      } catch (e) {
+        console.error(e);
+        if (++st.detectErrors === 3) switchToCPU();
+      }
+    }
+    const pick = result ? UI.pickHand(result, W, H) : null;
+    st.frameTimes.push(now);
+    if (st.frameTimes.length > 30) st.frameTimes.shift();
+
+    let shown = null;
+    if (st.runner && st.pre) {
+      const p = pick ? HL.toCanonical(pick.landmarks, W, H, mirrorFor(pick)) : null;
+      const emitted = st.pre.push(now, p);
+      if (emitted.length > 0) {
+        const win = st.pre.window();
+        if (win) {
+          const t0 = performance.now();
+          const x = HL.extractFeatures(win, st.cfg);
+          const res = st.runner.predict(x);
+          st.inferMs = performance.now() - t0;
+          st.history.push(Array.from(res.proba));
+          const N = Number($("smooth").value);
+          while (st.history.length > N) st.history.shift();
+        } else if (emitted.some((e) => e.p === null)) {
+          st.history = [];          // 欠損が入った窓では予測しない
+        }
+      }
+      if (st.pre.msSinceHand(now) > st.cfg.max_gap_ms) st.history = [];
+      if (st.history.length) {
+        const K = st.runner.classes.length;
+        shown = new Array(K).fill(0);
+        for (const h of st.history) for (let k = 0; k < K; k++) shown[k] += h[k] / st.history.length;
+      }
+    }
+    draw(result, pick, shown);
+    show(shown, pick, now);
+  }
+
+  function draw(result, pick, proba) {
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    if (!result || !result.landmarks) return;
+    let color = "#00e0a0";
+    if (proba) {
+      const k = proba.indexOf(Math.max(...proba));
+      if (proba[k] >= Number($("thresh").value)) color = UI.labelColor(st.runner.classes[k]);
+    }
+    const size = Math.max(0.8, W / 640);
+    result.landmarks.forEach((lm, i) => {
+      const isPick = pick && i === pick.index;
+      UI.drawHand(ctx, UI.toPixels(lm, W, H), { color: isPick ? color : "#9aa0a6", alpha: isPick ? 1 : 0.35, size: size });
+    });
+  }
+
+  let lastUi = 0;
+  function show(proba, pick, now) {
+    const banner = $("banner"), warn = $("warnMsg");
+    if (!st.runner) {
+      banner.textContent = "model.json を読み込んでください";
+      banner.style.backgroundColor = "rgba(60,64,72,0.78)";
+      warn.hidden = true;
+    } else if (!pick && st.pre.msSinceHand(now) > st.cfg.max_gap_ms) {
+      banner.textContent = "—";
+      banner.style.backgroundColor = "rgba(60,64,72,0.78)";
+      warn.textContent = "手が見えません";
+      warn.hidden = false;
+    } else if (!proba) {
+      banner.textContent = "…";
+      banner.style.backgroundColor = "rgba(60,64,72,0.78)";
+      warn.textContent = `データをためています（${st.cfg.win_sec}秒）`;
+      warn.hidden = false;
+    } else {
+      warn.hidden = true;
+      const k = proba.indexOf(Math.max(...proba));
+      const c = st.runner.classes[k];
+      if (proba[k] < Number($("thresh").value)) {
+        banner.innerHTML = `？<small>自信がありません（${nameOf(c)}：${(proba[k] * 100).toFixed(0)}%）</small>`;
+        banner.style.backgroundColor = "rgba(60,64,72,0.78)";
+      } else {
+        banner.innerHTML = `${esc(nameOf(c))}<small>${(proba[k] * 100).toFixed(0)}%</small>`;
+        banner.style.backgroundColor = c === UI.NONE_ID ? "#7d8590" : UI.labelColor(c);
+      }
+    }
+    if (now - lastUi < 100) return;
+    lastUi = now;
+    const ft = st.frameTimes;
+    const fps = ft.length > 1 ? (1000 * (ft.length - 1)) / (ft[ft.length - 1] - ft[0]) : 0;
+    $("hud").textContent = `${fps.toFixed(0)} fps ・ ${st.delegate || "-"} ・ 予測 ${st.inferMs.toFixed(2)} ms`;
+    if (st.runner) {
+      const top = proba ? proba.indexOf(Math.max(...proba)) : -1;
+      for (const div of $("probs").children) {
+        const k = Number(div.dataset.k);
+        const v = proba ? proba[k] : 0;
+        div.querySelector(".p-val").textContent = proba ? `${(v * 100).toFixed(0)}%` : "-";
+        div.querySelector(".bar > i").style.width = `${(v * 100).toFixed(1)}%`;
+        div.classList.toggle("top", k === top);
+      }
+    }
+  }
+
+  // ======================= はじめに =======================
+  try {
+    const h = localStorage.getItem("handlab.hand");
+    if (h) $("hand").value = h;
+    const saved = localStorage.getItem(MODEL_KEY);
+    if (saved) loadModelText(saved, true);
+  } catch (e) { console.warn("前回のモデルを読み込めませんでした", e); }
+  loadLandmarker(false);
+  requestAnimationFrame(loop);
+  window.__recognize = { st, loadModelText };   // デバッグ用
+})();
+</script>
+</body>
+</html>

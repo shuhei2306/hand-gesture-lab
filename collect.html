@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>① データ収集｜手のジェスチャ認識 v2</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="home" href="index.html">← 手順の一覧</a>
+  <h1><span class="step">1</span>データ収集</h1>
+  <div class="status" id="status">準備中…</div>
+</header>
+
+<main class="layout">
+  <section class="stage">
+    <div class="video-wrap" id="wrap">
+      <video id="video" class="mirror" playsinline muted></video>
+      <canvas id="overlay" class="mirror"></canvas>
+      <div class="placeholder" id="placeholder">
+        <div>カメラに片手を写し、<b>もう片方の手でキーを押している間</b>、そのラベルが付きます。</div>
+        <button class="primary" id="btnCam">カメラを開始</button>
+        <div class="err" id="camErr"></div>
+      </div>
+      <div class="badge-rec" id="recBadge" hidden>● REC 0:00.0</div>
+      <div class="hud" id="hud" hidden></div>
+      <div class="warn-msg" id="warnMsg" hidden>手が見えていません</div>
+      <div class="banner" id="banner" hidden></div>
+    </div>
+    <p class="hint">映像は鏡のように左右反転して表示しています（保存するデータは反転していません）。
+      手全体（手首から指先まで）が画面に入るようにしましょう。キーボードを押す手は写らなくても大丈夫です。</p>
+  </section>
+
+  <aside class="panel">
+    <section class="card">
+      <h2>1. 記録の設定</h2>
+      <label class="field"><span>名前（ID）</span><input type="text" id="subject" placeholder="例：tanaka（半角英数字）" autocomplete="off"></label>
+      <label class="field"><span>使う手</span>
+        <select id="hand"><option value="right">右手（キーは左手で押す）</option><option value="left">左手（キーは右手で押す）</option></select></label>
+      <label class="field"><span>カメラ</span><select id="camera"><option value="">（カメラを開始すると選べます）</option></select></label>
+      <label class="field"><span>動画も保存</span><span><input type="checkbox" id="saveVideo" checked> ラベル確認用（学習には使いません）</span></label>
+    </section>
+
+    <section class="card">
+      <h2>2. ラベル（キーを押している間だけ付きます）</h2>
+      <div class="labels" id="labels"></div>
+      <label class="field" style="margin-top:10px"><span>目標（秒）</span><input type="number" id="target" min="5" max="600" step="5" value="30"></label>
+      <p class="hint">手が写っていて、キーを押していた時間を数えています。どのラベルも目標を超えるまで集めましょう。</p>
+      <details class="settings">
+        <summary>ラベルの設定を変える</summary>
+        <table class="label-edit">
+          <thead><tr><th>キー</th><th>ラベル名（英数字）</th><th>表示名</th><th></th></tr></thead>
+          <tbody id="labelEditBody"></tbody>
+        </table>
+        <div class="row" style="margin-top:6px">
+          <button class="small" id="addLabel">＋ ラベルを追加</button>
+          <button class="small" id="resetLabels">初期設定に戻す</button>
+        </div>
+        <p class="hint" id="labelEditMsg">ラベル名は半角英数字と _ で付けます（CSV とノートブックではこの名前を使います）。</p>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>3. 記録</h2>
+      <button class="rec big" id="btnRec" disabled>● 記録開始（スペースキー）</button>
+      <p class="hint">
+        <b>おすすめのやり方：</b>キーを押しながら1つの動作を<b>5〜10秒</b>続け、キーを離して少し休む。これを動作を変えながらくり返します。
+        1回の記録は1〜3分くらいがおすすめです。<br>
+        記録を終えると CSV（と動画）が<b>ダウンロードフォルダ</b>に保存されます。
+        初回は「複数ファイルのダウンロード」の確認が出ることがあるので「許可」してください。
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>保存した記録</h2>
+      <div class="takes" id="takes"><span class="hint">まだありません</span></div>
+      <p class="hint" id="nextStep" hidden>次は <a href="annotate.html">② annotate.html</a> でラベルを確認・修正しましょう。</p>
+    </section>
+  </aside>
+</main>
+
+<script src="js/handlab-core.js"></script>
+<script src="js/handlab-ui.js"></script>
+<script>
+(() => {
+  "use strict";
+  const UI = window.HandLabUI;
+  const $ = (id) => document.getElementById(id);
+  const video = $("video");
+  const canvas = $("overlay");
+  const ctx = canvas.getContext("2d");
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  const HEADER = ["t_ms", "frame", "label", "label_key", "detected", "handedness", "hand_score"];
+  for (let i = 0; i < 21; i++) HEADER.push(`x${i}`, `y${i}`, `z${i}`);
+  HEADER.push("session", "subject", "hand", "width", "height");
+
+  const st = {
+    landmarker: null, delegate: "", stream: null,
+    labels: UI.loadLabels(),
+    pressed: [],                 // 押されているキー（後に押したものが優先）
+    recording: false, t0: 0, rows: [], frame: 0, lastRowT: null,
+    session: "", subject: "", hand: "right",
+    lastVideoTime: -1, frameTimes: [], detectErrors: 0,
+    collected: {},               // ラベルごとの「手が写っていた秒数」
+    takes: [], recorder: null, chunks: [], videoMime: "",
+  };
+
+  function setStatus(text, kind) {
+    const el = $("status");
+    el.textContent = text;
+    el.className = "status" + (kind ? " " + kind : "");
+  }
+
+  // ---------------- ラベル ----------------
+  const labelByKey = (k) => st.labels.find((l) => l.key === k);
+  function currentLabel() {
+    for (let i = st.pressed.length - 1; i >= 0; i--) {
+      const l = labelByKey(st.pressed[i]);
+      if (l) return l.id;
+    }
+    return UI.NONE_ID;
+  }
+
+  function renderLabels() {
+    const box = $("labels");
+    box.innerHTML = "";
+    for (const l of st.labels) {
+      const color = UI.labelColor(l.id);
+      const row = document.createElement("div");
+      row.className = "label-row";
+      row.dataset.id = l.id;
+      row.style.color = color;
+      row.innerHTML =
+        `<div class="key" style="background:${color}">${esc(l.key.toUpperCase())}</div>` +
+        `<div><div class="name">${esc(l.name)}</div><div class="id">${esc(l.id)}</div></div>` +
+        `<div class="secs" data-secs></div>` +
+        `<div class="bar"><i style="background:${color}"></i></div>`;
+      box.appendChild(row);
+    }
+    updateCollected();
+    renderLabelEditor();
+  }
+
+  function updateCollected() {
+    const target = Math.max(1, Number($("target").value) || 30);
+    for (const row of $("labels").children) {
+      const s = st.collected[row.dataset.id] || 0;
+      row.querySelector("[data-secs]").textContent = `${s.toFixed(1)} / ${target} 秒`;
+      row.querySelector(".bar > i").style.width = Math.min(100, (100 * s) / target) + "%";
+    }
+  }
+
+  function renderLabelEditor() {
+    const tb = $("labelEditBody");
+    tb.innerHTML = "";
+    st.labels.forEach((l, i) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td><input type="text" maxlength="1" value="${esc(l.key)}" data-f="key"></td>` +
+        `<td><input type="text" value="${esc(l.id)}" data-f="id"></td>` +
+        `<td><input type="text" value="${esc(l.name)}" data-f="name"></td>` +
+        `<td><button class="small" data-del title="削除">×</button></td>`;
+      tr.querySelectorAll("input").forEach((inp) => {
+        inp.disabled = st.recording;
+        inp.addEventListener("change", () => applyEdit(i, inp.dataset.f, inp.value));
+      });
+      const del = tr.querySelector("[data-del]");
+      del.disabled = st.recording || st.labels.length <= 1;
+      del.addEventListener("click", () => { st.labels.splice(i, 1); commitLabels(); });
+      tb.appendChild(tr);
+    });
+    $("addLabel").disabled = st.recording;
+    $("resetLabels").disabled = st.recording;
+  }
+
+  function editMsg(text, bad) {
+    const el = $("labelEditMsg");
+    el.textContent = text;
+    el.style.color = bad ? "var(--rec)" : "";
+  }
+
+  function applyEdit(i, field, value) {
+    let v = value.trim();
+    if (field === "key") {
+      v = v.toLowerCase();
+      if (!/^[a-z0-9]$/.test(v)) { editMsg("キーは半角の英字1文字か数字1文字にしてください。", true); renderLabelEditor(); return; }
+      if (st.labels.some((l, j) => j !== i && l.key === v)) { editMsg(`キー「${v}」は他のラベルで使っています。`, true); renderLabelEditor(); return; }
+    }
+    if (field === "id") {
+      if (!/^[A-Za-z0-9_]+$/.test(v) || v === UI.NONE_ID) { editMsg("ラベル名は半角英数字と _ だけで付けてください（none は使えません）。", true); renderLabelEditor(); return; }
+      if (st.labels.some((l, j) => j !== i && l.id === v)) { editMsg(`ラベル名「${v}」はもうあります。`, true); renderLabelEditor(); return; }
+    }
+    if (field === "name" && !v) v = st.labels[i].id;
+    st.labels[i][field] = v;
+    editMsg("変更しました。", false);
+    commitLabels();
+  }
+
+  function commitLabels() {
+    UI.saveLabels(st.labels);
+    renderLabels();
+  }
+
+  $("addLabel").addEventListener("click", () => {
+    const used = new Set(st.labels.map((l) => l.key));
+    const key = "fghijklmnopqrtuvwxyz123456789".split("").find((k) => !used.has(k)) || "";
+    let n = st.labels.length + 1;
+    while (st.labels.some((l) => l.id === `label${n}`)) n++;
+    st.labels.push({ key: key, id: `label${n}`, name: "新しいラベル" });
+    commitLabels();
+  });
+  $("resetLabels").addEventListener("click", () => {
+    st.labels = UI.cloneLabels(UI.DEFAULT_LABELS);
+    editMsg("初期設定に戻しました。", false);
+    commitLabels();
+  });
+  $("target").addEventListener("input", updateCollected);
+
+  // ---------------- キー入力 ----------------
+  document.addEventListener("keydown", (e) => {
+    if (UI.isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      if (!e.repeat) toggleRecording();
+      return;
+    }
+    const k = UI.keyOf(e);
+    if (k && labelByKey(k)) {
+      e.preventDefault();
+      if (!st.pressed.includes(k)) st.pressed.push(k);
+    }
+  });
+  document.addEventListener("keyup", (e) => {
+    if (e.code === "Space" && !UI.isTyping(e.target)) e.preventDefault();
+    const k = UI.keyOf(e);
+    st.pressed = st.pressed.filter((x) => x !== k);
+    if (e.key === "Meta" || e.key === "Control" || e.key === "Alt") st.pressed = [];
+  });
+  window.addEventListener("blur", () => { st.pressed = []; });
+
+  // ---------------- カメラ ----------------
+  async function fillCameraList() {
+    const sel = $("camera");
+    const cams = await UI.listCameras();
+    const cur = st.stream && st.stream.getVideoTracks()[0] ? st.stream.getVideoTracks()[0].getSettings().deviceId : "";
+    sel.innerHTML = "";
+    cams.forEach((c, i) => {
+      const o = document.createElement("option");
+      o.value = c.deviceId;
+      o.textContent = c.label || `カメラ ${i + 1}`;
+      if (c.deviceId === cur) o.selected = true;
+      sel.appendChild(o);
+    });
+  }
+
+  async function startCamera(deviceId) {
+    $("camErr").textContent = "";
+    try {
+      UI.stopStream(st.stream);
+      st.stream = null;
+      st.stream = await UI.openCamera(video, deviceId);
+      $("placeholder").hidden = true;
+      $("banner").hidden = false;
+      $("hud").hidden = false;
+      await fillCameraList();
+    } catch (e) {
+      $("placeholder").hidden = false;
+      $("camErr").textContent = UI.cameraErrorMessage(e);
+    }
+    updateControls();
+  }
+  $("btnCam").addEventListener("click", () => startCamera(""));
+  $("camera").addEventListener("change", () => startCamera($("camera").value));
+
+  async function loadModel(preferCPU) {
+    try {
+      const r = await UI.createHandLandmarker((m) => setStatus(m), preferCPU);
+      st.landmarker = r.landmarker;
+      st.delegate = r.delegate;
+      setStatus(`準備OK（MediaPipe ${UI.MP_VERSION} / ${r.delegate}）`, "ok");
+    } catch (e) {
+      console.error(e);
+      setStatus("MediaPipe を読み込めませんでした。インターネット接続を確認して、ページを再読み込みしてください。", "err");
+    }
+    updateControls();
+  }
+
+  async function switchToCPU() {
+    if (st.delegate === "CPU") return;
+    setStatus("GPU でエラーが出たので CPU に切りかえます…");
+    const old = st.landmarker;
+    st.landmarker = null;
+    try { old && old.close(); } catch (e) { /* 無視 */ }
+    await loadModel(true);
+  }
+
+  // ---------------- 毎フレームの処理 ----------------
+  function loop() {
+    requestAnimationFrame(loop);
+    if (!st.stream || video.readyState < 2 || video.currentTime === st.lastVideoTime) return;
+    st.lastVideoTime = video.currentTime;
+    const now = performance.now();
+    const W = video.videoWidth, H = video.videoHeight;
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width = W;
+      canvas.height = H;
+      $("wrap").style.aspectRatio = `${W} / ${H}`;
+    }
+    let result = null;
+    if (st.landmarker) {
+      try {
+        result = st.landmarker.detectForVideo(video, now);
+        st.detectErrors = 0;
+      } catch (e) {
+        console.error(e);
+        if (++st.detectErrors === 3) switchToCPU();
+      }
+    }
+    const pick = result ? UI.pickHand(result, W, H) : null;
+    const label = currentLabel();
+    draw(result, pick, label, W, H);
+    if (st.recording) record(now, pick, label, W, H);
+    updateBanner(label, pick, now);
+    st.frameTimes.push(now);
+    if (st.frameTimes.length > 30) st.frameTimes.shift();
+  }
+
+  function draw(result, pick, label, W, H) {
+    ctx.clearRect(0, 0, W, H);
+    if (!result || !result.landmarks) return;
+    const size = Math.max(0.8, W / 640);
+    result.landmarks.forEach((lm, i) => {
+      const isPick = pick && i === pick.index;
+      UI.drawHand(ctx, UI.toPixels(lm, W, H), {
+        color: isPick ? (label === UI.NONE_ID ? "#00e0a0" : UI.labelColor(label)) : "#9aa0a6",
+        alpha: isPick ? 1 : 0.35, size: size,
+      });
+    });
+  }
+
+  function record(now, pick, label, W, H) {
+    const t = now - st.t0;
+    const dt = st.lastRowT === null ? 0 : Math.min(200, t - st.lastRowT);
+    st.lastRowT = t;
+    const cells = [t.toFixed(1), st.frame++, label, label];
+    if (pick) {
+      cells.push(1, pick.handedness, pick.score.toFixed(3));
+      for (const p of pick.landmarks) cells.push(p.x.toFixed(5), p.y.toFixed(5), p.z.toFixed(5));
+      if (label !== UI.NONE_ID) st.collected[label] = (st.collected[label] || 0) + dt / 1000;
+    } else {
+      cells.push(0, "", "");
+      for (let i = 0; i < 63; i++) cells.push("");
+    }
+    cells.push(st.session, st.subject, st.hand, W, H);
+    st.rows.push(cells.join(","));
+  }
+
+  let lastUiUpdate = 0;
+  function updateBanner(label, pick, now) {
+    const b = $("banner");
+    const color = label === UI.NONE_ID ? "rgba(60,64,72,0.78)" : UI.labelColor(label);
+    b.style.backgroundColor = color;
+    const name = label === UI.NONE_ID ? "なし" : UI.labelName(label, st.labels);
+    const sub = st.recording ? "" : "<small>練習中（まだ記録していません）— スペースキーで記録開始</small>";
+    const html = `${esc(name)}${sub}`;
+    if (b.innerHTML !== html) b.innerHTML = html;
+    $("warnMsg").hidden = !(label !== UI.NONE_ID && !pick);
+    highlight(label);
+    if (now - lastUiUpdate > 200) {
+      lastUiUpdate = now;
+      const ft = st.frameTimes;
+      const fps = ft.length > 1 ? (1000 * (ft.length - 1)) / (ft[ft.length - 1] - ft[0]) : 0;
+      $("hud").textContent = `${fps.toFixed(0)} fps ・ ${st.delegate || "-"} ・ 手：${pick ? "検出" : "なし"}`;
+      if (st.recording) {
+        $("recBadge").textContent = `● REC ${UI.fmtTime(now - st.t0)}`;
+        updateCollected();
+      }
+    }
+  }
+
+  function highlight(id) {
+    for (const row of $("labels").children) row.classList.toggle("active", row.dataset.id === id);
+  }
+
+  // ---------------- 記録 ----------------
+  function updateControls() {
+    const ready = !!(st.stream && st.landmarker);
+    const btn = $("btnRec");
+    btn.disabled = !ready;
+    btn.textContent = st.recording ? "■ 記録を終えて保存（スペースキー）" : "● 記録開始（スペースキー）";
+    btn.classList.toggle("rec", !st.recording);
+    btn.classList.toggle("primary", st.recording);
+    for (const id of ["subject", "hand", "camera", "saveVideo"]) $(id).disabled = st.recording;
+    $("recBadge").hidden = !st.recording;
+    renderLabelEditor();
+  }
+
+  function toggleRecording() {
+    if (st.recording) stopRecording();
+    else startRecording();
+  }
+
+  function startRecording() {
+    if (!st.stream || !st.landmarker) return;
+    const subject = UI.safeName($("subject").value);
+    if (!subject) {
+      setStatus("「名前（ID）」を半角英数字で入力してください（ファイル名に使います）。", "err");
+      $("subject").focus();
+      return;
+    }
+    try { localStorage.setItem("handlab.subject", subject); localStorage.setItem("handlab.hand", $("hand").value); } catch (e) { /* 無視 */ }
+    st.subject = subject;
+    st.hand = $("hand").value;
+    st.session = `${subject}_${UI.stamp()}`;
+    st.rows = [];
+    st.frame = 0;
+    st.lastRowT = null;
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    if ($("saveVideo").checked) startVideoRecorder();
+    st.t0 = performance.now();
+    st.recording = true;
+    setStatus(`記録中：${st.session}`, "");
+    updateControls();
+  }
+
+  function stopRecording() {
+    st.recording = false;
+    const name = `${st.session}.csv`;
+    const csv = HEADER.join(",") + "\n" + st.rows.join("\n") + "\n";
+    const seconds = st.lastRowT === null ? 0 : st.lastRowT / 1000;
+    const take = { name: name, csv: csv, seconds: seconds, frames: st.rows.length, video: null, videoName: "" };
+    UI.download(name, csv, "text/csv");
+    st.takes.unshift(take);
+    if (st.recorder) stopVideoRecorder(take);
+    setStatus(`保存しました：${name}（${seconds.toFixed(1)}秒、${take.frames}フレーム）`, "ok");
+    renderTakes();
+    updateControls();
+    updateCollected();
+  }
+
+  function pickMime() {
+    if (!window.MediaRecorder) return "";
+    const cands = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm", "video/mp4;codecs=avc1", "video/mp4"];
+    return cands.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+  }
+
+  function startVideoRecorder() {
+    st.recorder = null;
+    const mime = pickMime();
+    if (!mime) return;
+    try {
+      st.chunks = [];
+      st.videoMime = mime;
+      st.recorder = new MediaRecorder(st.stream, { mimeType: mime, videoBitsPerSecond: 800000 });
+      st.recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) st.chunks.push(e.data); };
+      st.recorder.start(1000);
+    } catch (e) {
+      console.warn("動画の記録を開始できませんでした", e);
+      st.recorder = null;
+    }
+  }
+
+  function stopVideoRecorder(take) {
+    const rec = st.recorder;
+    const chunks = st.chunks;
+    const mime = st.videoMime;
+    st.recorder = null;
+    rec.onstop = () => {
+      const blob = new Blob(chunks, { type: mime.split(";")[0] });
+      take.video = blob;
+      take.videoName = take.name.replace(/\.csv$/, mime.startsWith("video/mp4") ? ".mp4" : ".webm");
+      UI.download(take.videoName, blob);
+      renderTakes();
+    };
+    try { rec.stop(); } catch (e) { console.warn(e); }
+  }
+
+  function renderTakes() {
+    const box = $("takes");
+    box.innerHTML = "";
+    if (st.takes.length === 0) {
+      box.innerHTML = '<span class="hint">まだありません</span>';
+      return;
+    }
+    for (const t of st.takes) {
+      const div = document.createElement("div");
+      div.className = "take";
+      div.innerHTML = `<span class="t-name" title="${esc(t.name)}">${esc(t.name)}</span>` +
+        `<span class="hint" style="margin:0">${t.seconds.toFixed(0)}秒</span>` +
+        `<button class="small" data-csv>CSV</button>` + (t.video ? `<button class="small" data-video>動画</button>` : "");
+      div.querySelector("[data-csv]").addEventListener("click", () => UI.download(t.name, t.csv, "text/csv"));
+      if (t.video) div.querySelector("[data-video]").addEventListener("click", () => UI.download(t.videoName, t.video));
+      box.appendChild(div);
+    }
+    $("nextStep").hidden = false;
+  }
+
+  $("btnRec").addEventListener("click", (e) => {
+    e.currentTarget.blur();
+    toggleRecording();
+  });
+
+  window.addEventListener("beforeunload", (e) => {
+    if (st.recording) { e.preventDefault(); e.returnValue = ""; }
+  });
+
+  // ---------------- はじめに ----------------
+  try {
+    $("subject").value = localStorage.getItem("handlab.subject") || "";
+    const h = localStorage.getItem("handlab.hand");
+    if (h) $("hand").value = h;
+  } catch (e) { /* 無視 */ }
+  renderLabels();
+  updateControls();
+  loadModel(false);
+  requestAnimationFrame(loop);
+  window.__collect = st;   // デバッグ用
+})();
+</script>
+</body>
+</html>
